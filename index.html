@@ -3,8 +3,8 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="theme-color" content="#160d45">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<title>サクヤのカラオケ Ver.1.1.7</title>
-<meta name="version" content="1.1.7">
+<title>サクヤのカラオケ Ver.1.1.11</title>
+<meta name="version" content="1.1.11">
 <meta name="apple-mobile-web-app-title" content="サクヤのカラオケ">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="description" content="マイクを持ったサクヤと遊ぶ4ボタンのリズムゲームです。シャイニングスター、ハルジオン、Burning Heart、月と狼、12345、SHINE!、メリーゴーランド、桜日和、一年に一度のいちごふぇすてぃばる、アンチテーゼを収録。全10曲・30譜面を楽しめます。">
@@ -559,7 +559,7 @@ html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
   <section id="home" aria-label="タイトル画面">
     <nav class="tools">
       <button class="utility" id="help" aria-label="遊び方"><svg><use href="#i-help"/></svg><span>遊び方</span></button>
-      <button class="utility" id="layoutQuick" aria-label="ボタン間隔"><i class="fourLights" aria-hidden="true"><i></i><i></i><i></i><i></i></i>ボタン間隔</button><button type="button" class="utility soundKey" id="soundToggle" aria-label="ゲーム音" aria-pressed="false"></button><span id="version">Ver.1.1.7</span>
+      <button class="utility" id="layoutQuick" aria-label="ボタン間隔"><i class="fourLights" aria-hidden="true"><i></i><i></i><i></i><i></i></i>ボタン間隔</button><button type="button" class="utility soundKey" id="soundToggle" aria-label="ゲーム音" aria-pressed="false"></button><span id="version">Ver.1.1.11</span>
       <div class="spacer"></div>
       <button class="utility" id="settings" aria-label="設定"><svg><use href="#i-gear"/></svg></button>
       <button class="utility" id="full" aria-label="全画面"><svg><use href="#i-full"/></svg></button>
@@ -1488,8 +1488,10 @@ function save(...changed){
 }
 function syncPreferences(){
  // Do not move the pads or change timing underneath an active performance.
- if(mode!=='home'||labActive||!storable)return;
+ if(mode!=='home'||labActive)return;
  const prefs=savedSettings(readSave()||{});
+ // Keep local edits awaiting a retry, but accept other changes once readable.
+ for(const key of unsavedFields)delete prefs[key];
  if(!Object.keys(prefs).some(k=>prefs[k]!==cfg[k]))return;
  Object.assign(cfg,prefs);volume();applyLayout();
  if(modal==='settings'){
@@ -1532,13 +1534,18 @@ function resize(){
  $('root').classList.toggle('live',mode!=='home'&&mode!=='loading');
  if(!$('play').hidden)drawLane(pos);
 }
-// Do not infer a device's silent switch from the user agent. Start quiet
-// on phones/tablets even with a saved, nonzero mix. Sound opt-in lives only
-// in this document, independent of stored levels and cross-tab updates.
-const mobileAudio=!!(navigator.userAgentData?.mobile||/Android|iPhone|iPad|iPod|Mobile|IEMobile|Windows Phone|Silk/i.test(navigator.userAgent||'')||
- (navigator.maxTouchPoints>1&&/Mac/i.test(navigator.platform||navigator.userAgent||''))||
- matchMedia('(pointer: coarse)').matches);
-let soundOn=!mobileAudio;
+// Choose a session default only. Do not start playback or infer the silent switch.
+// iPadOS can present itself as either an iPad or a touch-capable Mac.
+const defaultSoundOn=(()=>{
+ const ua=navigator.userAgent||'',platform=navigator.platform||'',hints=navigator.userAgentData;
+ const info=[ua,platform,hints?.platform].join(' ');
+ if(/iPhone|iPod|Android|IEMobile|Windows Phone|Silk/i.test(info))return false;
+ if(/iPad/i.test(info)||(/MacIntel|Macintosh/i.test(info)&&navigator.maxTouchPoints>1))return true;
+ if(hints?.mobile||/Mobile/i.test(ua))return false;
+ if(/Windows|Win32|Win64|Macintosh|MacIntel|MacOS|CrOS|Chrome OS|X11|Linux (?:x86_64|i[3-6]86)/i.test(info))return true;
+ return !matchMedia('(pointer: coarse)').matches
+})();
+let soundOn=defaultSoundOn;
 function drawSound(){
  for(const id of ['soundToggle','soundSettingsToggle','soundPause']){
   const b=$(id);if(!b)continue;
@@ -1552,7 +1559,7 @@ function drawSound(){
 }
 function setSound(on){
  soundOn=!!on;volume();
- if(!soundOn&&previewing)stopPreview();
+ if(!soundOn){stopEffects();if(previewing)stopPreview()}
  if(soundOn&&$('toast').textContent?.startsWith('試聴するには')){clearTimeout(toastTimer);$('toast').hidden=true}
  drawSound()
 }
@@ -1567,7 +1574,9 @@ function wake(){
   context.onstatechange=()=>{
    if(ac!==context||context.state==='running')return;
    const interrupted=context.state==='interrupted'||context.state==='closed';
-   if(mode==='game'||mode==='ready')pause();
+   stopEffects();
+   if(mode==='game'||mode==='ready')pause('audio');
+   else if(mode==='result')halt();
    else if(interrupted&&mode==='loading'){
     home();tell('音声が中断されました。もう一度お試しください。')
    }else if(interrupted&&mode==='pause')++prep;
@@ -1589,12 +1598,23 @@ function volume(){
  master.gain.value=soundOn?cfg.music/100*track.gain:0;
  fx.gain.value=soundOn?cfg.se/100:0
 }
+const effects=new Set();
+function stopEffects(){
+ for(const o of effects){
+  o.onended=null;
+  try{o.stop()}catch{}
+  try{o.disconnect()}catch{}
+ }
+ effects.clear()
+}
 function sfx(freq=1200,amp=.14,d=.06,at=0,kind='sine'){
  if(!soundOn||!ac||!cfg.se||ac.state!=='running')return;
  const t=ac.currentTime+at,g=ac.createGain(),o=ac.createOscillator();
  o.type=kind;o.frequency.setValueAtTime(freq,t);o.frequency.exponentialRampToValueAtTime(freq*.68,t+d);
  g.gain.setValueAtTime(.00001,t);g.gain.linearRampToValueAtTime(amp,t+.003);g.gain.exponentialRampToValueAtTime(.00001,t+d);
- o.connect(g);g.connect(fx);o.start(t);o.stop(t+d+.005);
+ o.connect(g);g.connect(fx);
+ o.onended=()=>effects.delete(o);
+ o.start(t);o.stop(t+d+.005);effects.add(o);
 }
 function clickSound(){if(!soundOn||!cfg.se)return;try{wake();sfx(1080,.1,.075)}catch{}}
 function halt(){if(src){src.onended=null;try{src.stop()}catch{}src.disconnect();src=null}}
@@ -1700,7 +1720,7 @@ function closeModal(){if(labActive){endLab(false);return}if(modal==='pause')resu
 function help(){
  if(mode!=='home')return;stopPreview();
  openWindow('help','遊び方',
- '<p><strong>マナーモードでは音が出ません。</strong>スマホ・タブレットでは起動時にゲーム音がオフになります。音を出すには、端末の消音を解除してから、画面上部の「音 OFF」を押してください。端末の消音設定と連動しない場合は、ゲーム音をオフにしてください。</p>'+
+ '<p><strong>マナーモードでは音が出ません。</strong>iPadとPCは「音 ON」、スマホとAndroidタブレットは「音 OFF」で起動します。画面上部の音ボタンで切り替えられます。端末の消音設定と連動しない場合は、ゲーム音をオフにしてください。</p>'+
  '<p>ジャケットを押して曲を選び、難易度を選んで「スタート」を押します。試聴中は左右の矢印で曲を切り替えられます。時計は演奏時間です。設定の「番号ボタンの間隔」で４種類の配置を選び、「試し押し」で確認できます。</p>'+
  '<p>右から流れる番号が<strong>黄色い判定ライン</strong>に重なったら、下の同じ番号を押します。</p>'+
  '<div class="how"><div><i>1</i></div><div><strong>タップ</strong><small>中心ぴったりで PERFECT！</small></div></div>'+
@@ -1722,7 +1742,7 @@ function tuneCredits(){
  link('https://opentracks.com/help/articles/game_trpg/','ゲームでの音源利用について')+'<br><br>'+
  '<strong>魔王魂</strong>　作曲　森田交一<br>'+
  tracks.filter(t=>t.slug).map(t=>link('https://maou.audio/'+t.slug+'/',t.name)+'　歌　'+t.singer).join('<br>')+'<br>'+
- link('https://maou.audio/rule/','音楽利用のルール')+'<br><br>サクヤのカラオケ　Ver.1.1.7　・　全10曲／30譜面　・　音楽 112 kbps</div>'
+ link('https://maou.audio/rule/','音楽利用のルール')+'<br><br>サクヤのカラオケ　Ver.1.1.11　・　全10曲／30譜面　・　音楽 112 kbps</div>'
 }
 function rules(){
  if(mode!=='home'||modal)return;
@@ -1734,7 +1754,7 @@ function settings(){
  if(mode!=='home')return;
  const slider=(k,t,unit,min=0,max=100,step=5)=>'<label for="v'+k+'">'+t+'<output id="o'+k+'">'+cfg[k]+unit+'</output></label><input id="v'+k+'" type="range" min="'+min+'" max="'+max+'" step="'+step+'" value="'+cfg[k]+'">';
  openWindow('settings','設定',spacingSection()+
- '<div class="audioRow"><div><strong>マナーモードでは音が出ません</strong><small>「音 OFF」はゲーム内のマナーモードです。端末の消音設定と連動しない場合があります。</small></div><button id="soundSettingsToggle" class="utility soundKey" type="button"></button></div>'+
+ '<div class="audioRow"><div><strong>マナーモードでは音が出ません</strong><small>初期設定はiPadとPCでオン、スマホとAndroidタブレットでオフです。端末の消音設定と連動しない場合があります。</small></div><button id="soundSettingsToggle" class="utility soundKey" type="button"></button></div>'+
  '<div id="soundSettings"><div>'+slider('music','楽曲の音量','%')+'</div><div>'+slider('se','効果音','%')+'</div></div>'+
  slider('delay','判定タイミング',' ms',-300,300,5)+
  '<p class="small">音が遅く聞こえる場合は＋、早く聞こえる場合は−に調整します。＋100 ms で番号の到着と判定が0.1秒遅くなります。</p>'+
@@ -1748,7 +1768,7 @@ function settings(){
   if(k==='se')$('vse').onchange=clickSound;
  }
  on('layoutSettings',openLab);
- on('done',dismiss);on('reset',()=>{Object.assign(cfg,{music:80,se:55,delay:0,spacing:2});setSound(!mobileAudio);save(...Object.keys(settingsRange));applyLayout();settings()});
+ on('done',dismiss);on('reset',()=>{Object.assign(cfg,{music:80,se:55,delay:0,spacing:2});setSound(defaultSoundOn);save(...Object.keys(settingsRange));applyLayout();settings()});
 }
 function fullscreen(){
  try{let r=document.fullscreenElement||document.webkitFullscreenElement?(document.exitFullscreen||document.webkitExitFullscreen).call(document): (document.documentElement.requestFullscreen||document.documentElement.webkitRequestFullscreen).call(document.documentElement);
@@ -1769,7 +1789,7 @@ function init(){
   btn.appendChild(c);btn.onclick=()=>confirmSong(i);
   albums.push(btn);$('albums').appendChild(btn)
  });
- on('start',start);on('help',help);on('settings',settings);on('full',fullscreen);on('pause',pause);on('close',closeModal);
+ on('start',start);on('help',help);on('settings',settings);on('full',fullscreen);on('pause',()=>pause('manual'));on('close',closeModal);
  if(!document.documentElement.requestFullscreen&&!document.documentElement.webkitRequestFullscreen)$('full').hidden=true;
  $('glass').addEventListener('click',e=>{if(e.target===$('glass')&&['settings','help','rules'].includes(modal))dismiss()});
  document.addEventListener('contextmenu',e=>e.preventDefault());
@@ -1777,10 +1797,10 @@ function init(){
  const restoreInput=()=>{
   if(document.hidden)return;
   padSuspended=false;
-  syncPreferences()
+  if(mode==='home'){mergeRecords(readSave()?.scores);syncPreferences();showRecord()}
  };
  document.addEventListener('visibilitychange',()=>{if(document.hidden)suspendInput();else if(document.hasFocus?.()!==false)restoreInput()});
- window.addEventListener('pagehide',()=>{if(mobileAudio)setSound(false);suspendInput()});window.addEventListener('blur',suspendInput);
+ window.addEventListener('pagehide',()=>{if(!defaultSoundOn)setSound(false);suspendInput()});window.addEventListener('blur',suspendInput);
  window.addEventListener('focus',restoreInput);
  window.addEventListener('pageshow',e=>{if(e.persisted&&document.hasFocus?.()!==false)restoreInput()});
  let scheduled=false,settle;
@@ -2025,6 +2045,7 @@ const gameMetrics=(()=>{
  }
  function configure(enabled){
   allowed=available&&enabled;
+  if(!allowed)counted=false;
   if(!available)return;
   try{
    window[disable]=!allowed;
@@ -2058,7 +2079,13 @@ const gameMetrics=(()=>{
  function initMetrics(){
   if(available){
    sync();
-   window.addEventListener('storage',e=>{if(e.key===key||e.key===null){sync();display()}});
+   window.addEventListener('storage',e=>{
+    if(e.key!==key&&e.key!==null)return;
+    if(e.key===key&&e.newValue==='off'){
+     temporary=false;preferred=false;configure(false)
+    }else sync();
+    display()
+   });
    window.addEventListener('pageshow',e=>{if(e.persisted){sync();display()}})
   }
  }
@@ -2083,6 +2110,12 @@ const gameMetrics=(()=>{
   }
  }
  function gameEvent(name,params){
+  // A cached page can miss another tab's opt-out during a storage outage.
+  if(allowed&&!temporary)try{
+   if(localStorage.getItem(key)==='off'){
+    preferred=false;configure(false);display();return
+   }
+  }catch{}
   // A retry opens a new attempt. Resume, preview and settings never do.
   if(name==='game_start'){counted=submit(name,params);return}
   if(name==='game_complete'&&counted){counted=false;submit(name,params)}
@@ -2412,9 +2445,9 @@ function playbackCorrection(){
 function monitorLatency(){
  if(!soundOn||!cfg.music||idx>=notes.length||ac.state!=='running')return;
  const v=reportedLatency(),pref=cfg.delay/1000;
- if(v===null||Math.abs(v+pref-adjust)<.05){latencySamples=0;return}
+ if(v===null||Math.abs(v+pref-adjust)+judgeEpsilon<.05){latencySamples=0;return}
  // A single anomalous reading is common when changing the output device.
- if(!latencySamples||Math.abs(v-latencyCandidate)>.018){latencyCandidate=v;latencySamples=1;return}
+ if(!latencySamples||Math.abs(v-latencyCandidate)>.018+judgeEpsilon){latencyCandidate=v;latencySamples=1;return}
  if(++latencySamples<3)return;
  latencySamples=0;
  // During the lead-in no judgement can be skipped. Later, freeze the
@@ -2423,12 +2456,15 @@ function monitorLatency(){
  pause('output')
 }
 function timeline(){return ac.currentTime-origin-adjust}
+// A frame may run before the browser dispatches an already timestamped input.
+// Only defer automatic judgements. Press and release use their original windows.
+const maxInputAge=.08,releaseTolerance=.075;
 function fromClock(event){
  const t=timeline();
  if(!event?.timeStamp)return t;
  // A slow render must not delay a touch event.
  let age=(performance.now()-event.timeStamp)/1000;
- return t-(age>=0&&age<.08?age:0)
+ return t-(age>=0&&age<maxInputAge?age:0)
 }
 function home(){
  halt();stopPreview();dismiss();clearPads();keysDown.clear();mode='home';held=null;
@@ -2464,7 +2500,11 @@ function pause(reason){
   pos=pausedTime-adjust;
   advance(pos)
  }
- halt();mode='pause';clearPads();$('count').hidden=true;
+ // Block only new navigation edges on the next poll. Keep already held notes.
+ if(reason==='output'||reason==='audio'||reason==='touch'||reason==='manual'){
+  for(const b of [0,1,9])if(!joy.has(b))padBlocked.add(b)
+ }
+ stopEffects();halt();mode='pause';clearPads();$('count').hidden=true;
  openWindow('pause',reason==='output'?'音声の遅延が変わったため一時停止':'一時停止','<p class="lead">'+track.name+'<small>'+levels[lv]+'　'+mm(Math.max(0,pos))+' / '+mm(track.resultsAt)+'</small></p>'+
  (held?'<p>再開のカウント中に<strong>「'+(held.k+1)+'」を長押し</strong>してください。</p>':'')+
  '<button class="primary wide" id="resume">つづきから</button><div class="buttons"><button id="redo" class="normal">最初から</button><button id="backHome" class="normal">タイトルへ</button></div>'+
@@ -2493,7 +2533,7 @@ async function resume(){
  if(held&&padUsed)gamepad();
  if(held)showJudge('HOLD',colors[held.k],'「'+(held.k+1)+'」を長押し');
 }
-function hideGame(){if(labActive)resetSamples();if(mode==="result"){halt();return}if(mode==='pause'){++prep;return}if(mode==='home')stopPreview();else if(mode==='loading')home();else pause()}
+function hideGame(){stopEffects();if(labActive)resetSamples();if(mode==="result"){halt();return}if(mode==='pause'){++prep;return}if(mode==='home')stopPreview();else if(mode==='loading')home();else pause()}
 function finish(allowRing=false){
  if(mode!=='game')return;
  measurePerformance('game_complete');
@@ -2522,12 +2562,13 @@ function resolveNote(g,n,diff=0,msg=''){
  showJudge(namesJ[g],rankColors[g],msg||(g>0&&g<3?(diff>0?'LATE':'EARLY'):''));
  $('combo').textContent=chain;$('score').textContent=format(score())
 }
-function advance(t){
+function advance(t,dispatchGrace=0){
  if(held){
-  if(!downK[held.k]&&t>resumeLimit+judgeEpsilon)resolveNote(3,held,0,'長押し');
-  else if(t+judgeEpsilon>=held.t+held.d&&downK[held.k]){sfx(1320,.105,.11);resolveNote(holdGrade,held,held.diff)}
+  if(!downK[held.k]&&t>resumeLimit+dispatchGrace+judgeEpsilon)resolveNote(3,held,0,'長押し');
+  // Wait only for a pending release that could still be earlier than the cutoff.
+  else if(t+judgeEpsilon>=held.t+held.d+Math.max(0,dispatchGrace-releaseTolerance)&&downK[held.k]){sfx(1320,.105,.11);resolveNote(holdGrade,held,held.diff)}
  }
- while(!held&&idx<notes.length&&t>notes[idx].t+windowSize+judgeEpsilon)resolveNote(3,notes[idx])
+ while(!held&&idx<notes.length&&t>notes[idx].t+windowSize+dispatchGrace+judgeEpsilon)resolveNote(3,notes[idx])
 }
 function enterOnTime(){
  // An input may arrive between the end of the countdown and the next frame.
@@ -2565,7 +2606,7 @@ function release(id,ev){
  pads[k].classList.remove('down');
  if(mode==='game'&&held&&held.k===k){
   const t=fromClock(ev);
-  if(t+judgeEpsilon>=held.t+held.d-.075){sfx(1320,.105,.11);resolveNote(holdGrade,held,held.diff)}
+  if(t+judgeEpsilon>=held.t+held.d-releaseTolerance){sfx(1320,.105,.11);resolveNote(holdGrade,held,held.diff)}
   else resolveNote(3,held,0,'早く離しました')
  }
 }
@@ -2598,7 +2639,7 @@ function setupPads(){
  // capture mid-hold, preserve the note for the resume countdown.
  function interruptPad(e){
   const id='p'+e.pointerId,k=downs.get(id);
-  if(k!==undefined&&held?.k===k&&downK[k]===1&&(mode==='game'||mode==='ready'))pause();
+  if(k!==undefined&&held?.k===k&&downK[k]===1&&(mode==='game'||mode==='ready'))pause('touch');
   else release(id,e)
  }
  window.addEventListener('pointercancel',interruptPad);
@@ -2609,7 +2650,7 @@ function setupPads(){
   if(labActive){labKey(e,map);return}
   const k=e.code;
   if(k in map&&(mode==='game'||mode==='ready'||modal==='pause'))keysDown.set(k,map[k]);
-  if(k==='Escape'){if(modal)closeModal();else if(mode==='home')stepBack();else pause();e.preventDefault();return}
+  if(k==='Escape'){if(modal)closeModal();else if(mode==='home')stepBack();else pause('manual');e.preventDefault();return}
   if(modal==='settings'&&e.target?.classList?.contains('spacingOption')&&(k==='ArrowLeft'||k==='ArrowRight')){
    e.preventDefault();
    const i=(Number(e.target.id.slice(-1))+(k==='ArrowLeft'?3:1))%4;
@@ -2620,7 +2661,7 @@ function setupPads(){
    if(k.startsWith('Arrow')){e.preventDefault();moveChoice(k==='ArrowLeft'||k==='ArrowUp'?-1:1,true)}
    else if((k==='Space'||k==='Enter')&&!(e.target instanceof HTMLButtonElement)){e.preventDefault();stepForward()}
   }else if(mode==='game'||mode==='ready'){
-   if(k==='KeyP'||k==='Space'){e.preventDefault();pause()}
+   if(k==='KeyP'||k==='Space'){e.preventDefault();pause('manual')}
    else if(k in map){e.preventDefault();press(map[k],k,e)}
   }
  });
@@ -2643,6 +2684,11 @@ function gamepad(){
   }
   activePad=key;joy.clear();
   if(labActive)resetSamples();
+  if(replacing&&padUsed){
+   // A pending decode or audio resume must not start a game without its pad.
+   if(mode==='loading'){home();return}
+   if(mode==='pause')++prep;
+  }
   if(lost){pause();return}
  }
  if(!p)return;
@@ -2675,7 +2721,11 @@ function gamepad(){
    }
    if(modal==='settings'&&b===3){navigated=true;openLab();continue}
    if(b===1){navigated=true;if(modal==='pause')home();else closeModal()}
-   else if(b===0||b===9){navigated=true;if(mode==='result')start();else closeModal()}
+   else if(b===0||b===9){
+    navigated=true;
+    if(mode==='result'||mode==='pause')padUsed=true;
+    if(mode==='result')start();else closeModal()
+   }
   }
   else if(mode==='home'){
    navigated=true;
@@ -2761,7 +2811,7 @@ function frame(now){
   enterOnTime()
  }
  if(mode!=='game')return;
- pos=timeline();advance(pos);
+ pos=timeline();advance(pos,maxInputAge);
  if(idx===0&&pos<firstAt-.35){
   const dt=firstAt-pos;
   $('count').hidden=false;$('count').textContent=dt<.69?'START!':'READY?';
