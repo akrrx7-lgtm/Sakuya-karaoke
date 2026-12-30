@@ -2109,7 +2109,7 @@ const gameMetrics=(()=>{
    display()
   }
  }
- function gameEvent(name,params){
+ function gameEvent(name,params,action){
   // A cached page can miss another tab's opt-out during a storage outage.
   if(allowed&&!temporary)try{
    if(localStorage.getItem(key)==='off'){
@@ -2117,13 +2117,22 @@ const gameMetrics=(()=>{
    }
   }catch{}
   // A retry opens a new attempt. Resume, preview and settings never do.
-  if(name==='game_start'){counted=submit(name,params);return}
+  if(name==='game_start'){
+   counted=submit(name,params);
+   // Arcade reporting counts successful performance starts and retries only.
+   if(counted&&url.hostname==='akrrx7-lgtm.github.io'&&
+      ['/Sakuya-karaoke/','/Sakuya-karaoke/index.html'].includes(url.pathname)&&
+      new URLSearchParams(url.search).get('test')!=='1'&&new URLSearchParams(url.search).get('metrics')!=='off'){
+    submit('els_game_play',{game_category:'ミニゲーム',play_action:action==='retry'?'retry':'start'})
+   }
+   return
+  }
   if(name==='game_complete'&&counted){counted=false;submit(name,params)}
  }
  return {init:initMetrics,detail,display,gameEvent}
 })();
-function measurePerformance(name){
- gameMetrics.gameEvent(name,{song_name:track.name,difficulty:levels[lv]})
+function measurePerformance(name,action){
+ gameMetrics.gameEvent(name,{song_name:track.name,difficulty:levels[lv]},action)
 }
 
 // Small song emblems drawn on an integer pixel grid, also used in the score HUD.
@@ -2474,6 +2483,7 @@ function home(){
 async function start(){
  if(mode==='home'&&menuStep!==2)return;
  if(!['home','pause','result'].includes(mode)||(modal&&modal!=='result'&&modal!=='pause'))return;
+ const playAction=mode==='home'?'start':'retry';
  if(mode==='home')padUsed=joy.has(0)||joy.has(9);
  dismiss();halt();stopPreview();clearPads();keysDown.clear();
  const token=++prep;mode='loading';$('start').disabled=true;$('start').querySelector('span').textContent='準備中…';
@@ -2489,7 +2499,7 @@ async function start(){
   $('play').hidden=false;$('home').hidden=true;$('toast').hidden=true;mode='game';pos=-.17;resize();
   adjust=playbackCorrection();
   const player=newPlayer(b);origin=ac.currentTime+Math.max(.16,2.05-firstAt);player.start(origin,audioLead(b));pos=timeline();
-  measurePerformance('game_start');
+  measurePerformance('game_start',playAction);
   if(document.hidden)pause()
  }catch(e){if(token===prep){home();tell('音声を開始できません。ブラウザで開いてもう一度お試しください。')}}
 }
